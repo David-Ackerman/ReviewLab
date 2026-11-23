@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  ArrowDownToLine, ArrowUpRight, Bot, CircleCheck, FolderOpen, Globe, Mail, MessageSquare, Pencil, Rocket, Share2, Sparkles, Ticket as TicketIcon,
+  ArrowDownToLine, ArrowUpRight, Award, Bot, CircleCheck, FolderOpen, Globe, Mail, MessageSquare, Pencil, Rocket, Share2, Sparkles, Ticket as TicketIcon,
 } from 'lucide-react';
 import {
   platformLabels, projectStatusLabels, reportLabels, reviewsRemaining, ticketStatusLabels,
@@ -13,6 +13,7 @@ import { api, errorMessage, formatDate, formatDateTime, projectApi, shortId, tim
 import { projectOwnerLabel } from '../lib/locale';
 import { cn } from '../lib/utils';
 import { AndroidTesters } from './android-testers';
+import { TestingPanel, pointsLabel } from './testing';
 import { Button, Initials, buttonVariants } from './ui/button';
 
 const panel = 'min-w-0 surface p-5 sm:p-[22px]';
@@ -318,8 +319,8 @@ function AnnouncementStatus({ summary, onRefresh }: { summary: AnnouncementSumma
   </section>;
 }
 
-type Tab = 'overview' | 'reviews' | 'tickets' | 'android' | 'announcements';
-const tabHashes: Record<Tab, string> = { overview: '', reviews: '#reviews', tickets: '#tickets', android: '#testadores-android', announcements: '#avisos' };
+type Tab = 'overview' | 'reviews' | 'tickets' | 'testing' | 'android' | 'announcements';
+const tabHashes: Record<Tab, string> = { overview: '', reviews: '#reviews', tickets: '#tickets', testing: '#teste', android: '#testadores-android', announcements: '#avisos' };
 
 function tabFromHash(hash: string): { tab: Tab; ticket?: string; review?: string } {
   if (hash.startsWith('#ticket-')) return { tab: 'tickets', ticket: hash.slice(8) };
@@ -336,10 +337,14 @@ function Step({ icon: Icon, label, value, current, children }: { icon: typeof Ro
   </li>;
 }
 
+const countPendingEvidence = (detail: ProjectDetail) => detail.testing?.enrollments.reduce((total, enrollment) => total + enrollment.checkins.filter(item => item.state === 'pending').length, 0) ?? 0;
+
 export function ProjectView({ detail, session, version, onEdit, onReview, onChange }: {
   detail: ProjectDetail; session: Session; version?: number; onEdit: () => void; onReview: () => void; onChange: (message?: string) => void;
 }) {
-  const { project, reviews, tickets, myReview, emailAnnouncement } = detail;
+  const { project, reviews, tickets, myReview, emailAnnouncement, testing } = detail;
+  const publishCost = testing?.publishCost ?? 0;
+  const pendingEvidence = countPendingEvidence(detail);
   const owner = session.user?.id === project.owner_id;
   const android = project.platforms.includes('android');
   const remaining = reviewsRemaining(project);
@@ -356,6 +361,7 @@ export function ProjectView({ detail, session, version, onEdit, onReview, onChan
     { key: 'overview', label: 'Visão geral' },
     { key: 'reviews', label: 'Reviews', count: reviews.length },
     ...(owner || tickets.length ? [{ key: 'tickets' as const, label: owner ? 'Tickets' : 'Seus tickets', count: tickets.length }] : []),
+    ...(testing && project.requested_at ? [{ key: 'testing' as const, label: 'Teste de 14 dias', count: owner ? pendingEvidence || undefined : undefined }] : []),
     ...(android ? [{ key: 'android' as const, label: 'Testadores Android' }] : []),
     ...(owner && emailAnnouncement ? [{ key: 'announcements' as const, label: 'Avisos' }] : []),
   ];
@@ -440,7 +446,7 @@ export function ProjectView({ detail, session, version, onEdit, onReview, onChan
         {owner ? <>
           <Button variant="outline" onClick={onEdit}><Pencil size={15} aria-hidden />Editar <kbd className="border-0 bg-transparent px-0">E</kbd></Button>
           {project.requested_at && <Button variant="outline" onClick={shareLink}><Share2 size={15} aria-hidden />Compartilhar</Button>}
-          {!project.requested_at ? <Button disabled={busy} onClick={() => void publish()}><Rocket size={16} aria-hidden />Publicar em Explorar</Button>
+          {!project.requested_at ? <Button disabled={busy || publishCost > (testing?.balance ?? 0)} onClick={() => void publish()}><Rocket size={16} aria-hidden />Publicar em Explorar{publishCost > 0 && ' · ' + pointsLabel(publishCost)}</Button>
             : open > 0 ? <Button onClick={() => show('tickets')}><TicketIcon size={16} aria-hidden />Triar {open} {open === 1 ? 'ticket' : 'tickets'}</Button>
             : <a className={buttonVariants()} href={project.url} target="_blank" rel="noreferrer">Abrir projeto <ArrowUpRight size={16} aria-hidden /></a>}
         </> : <>
@@ -454,6 +460,9 @@ export function ProjectView({ detail, session, version, onEdit, onReview, onChan
     {owner && !project.requested_at && <section className="flex flex-wrap items-center gap-3 rounded-lg border border-dashed border-input bg-card px-4 py-3.5">
       <p className="min-w-0 flex-1 text-sm text-soft">Este rascunho só aparece para você. Publique para que outras pessoas encontrem o projeto em <strong className="text-foreground">Explorar</strong> e enviem reviews.
         {session.emailAnnouncementsEnabled && ' Testadores inscritos nas plataformas do projeto também recebem um aviso por e-mail.'}</p>
+      {publishCost > 0 && <p className="flex basis-full items-start gap-2 rounded-md bg-muted p-3 text-sm text-soft"><Award size={16} className="mt-0.5 shrink-0 text-primary" aria-hidden />
+        <span>Seus apps mobile gratuitos já foram usados. Publicar este custa <strong className="text-foreground">{pointsLabel(publishCost)}</strong> e você tem {pointsLabel(testing?.balance ?? 0)}.{' '}
+          {publishCost > (testing?.balance ?? 0) && <Link href="/pontos" className="font-semibold">Veja como ganhar pontos testando</Link>}</span></p>}
     </section>}
 
     {owner && project.requested_at && <ol aria-label="Ciclo do projeto" className="grid overflow-hidden surface sm:grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))]">
@@ -551,6 +560,8 @@ export function ProjectView({ detail, session, version, onEdit, onReview, onChan
 
       {tab === 'tickets' && <TicketsPanel tickets={tickets} owner={owner} selected={ticketId} onSelect={id => show('tickets', { ticket: id })} onChange={onChange}
         onShowReview={id => show('reviews', { review: id })} />}
+
+      {tab === 'testing' && <TestingPanel detail={detail} session={session} onChange={onChange} />}
 
       {tab === 'android' && <div id="testadores-android"><AndroidTesters project={project} session={session} /></div>}
 

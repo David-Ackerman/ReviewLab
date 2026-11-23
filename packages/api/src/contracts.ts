@@ -31,6 +31,7 @@ export type Session = {
   emailAnnouncementsEnabled: boolean;
   directUploads: boolean;
   unreadNotifications: number;
+  points: number;
 };
 
 export type AndroidTester = { id: string; name: string; email: string; shared: boolean };
@@ -59,6 +60,11 @@ export type Project = {
   review_count: number;
   review_goal: number;
   pending_retests?: number;
+  /** Testadores ativos ou concluídos no teste de 14 dias (apps mobile). */
+  testers?: number;
+  /** Dias de teste aprovados que o dono deu e recebeu: base da fila de reciprocidade. */
+  owner_given?: number;
+  owner_received?: number;
 };
 
 export type McpToken = { id: string; label: string; canCreate: boolean; createdAt: string; expiresAt: number };
@@ -96,4 +102,39 @@ export type ProjectDetail = {
   tickets: Ticket[];
   myReview: { feedback: string } | null;
   emailAnnouncement: AnnouncementSummary | null;
+  testing: ProjectTesting | null;
+};
+
+/**
+ * Regras do teste de 14 dias. O Google Play pede 12 testadores inscritos por 14 dias seguidos,
+ * então um app consome 12 × 14 = 168 dias de teste, que é o preço de publicar além dos apps grátis.
+ */
+export const testingRules = {
+  days: 14,
+  testersNeeded: 12,
+  pointsPerDay: 1,
+  completionBonus: 4,
+  graceDays: 1,
+  freeMobileApps: 2,
+  mobilePublishCost: 168,
+  maxActiveTests: 5,
+  maxTestersPerApp: 20,
+  reviewWindowHours: 48,
+} as const;
+
+export const isMobile = (platforms: readonly string[]) => platforms.some(platform => platform === 'android' || platform === 'ios');
+
+export type EnrollmentStatus = 'active' | 'completed' | 'dropped';
+export type CheckinState = 'pending' | 'approved' | 'rejected';
+export const enrollmentStatusLabels: Record<EnrollmentStatus, string> = { active: 'Em teste', completed: 'Concluído', dropped: 'Encerrado' };
+export type TestCheckin = { id: string; day: number; state: CheckinState; note: string; reason: string | null; createdAt: number };
+export type TestEnrollment = {
+  id: string; projectId: string; projectName: string; testerId: string; tester: string;
+  status: EnrollmentStatus; startDate: string; today: number; missed: number; checkins: TestCheckin[];
+};
+export type ProjectTesting = { enrollments: TestEnrollment[]; testers: number; publishCost: number; balance: number };
+export type PointsEntry = { id: string; delta: number; reason: 'checkin' | 'bonus' | 'publish'; projectName: string | null; createdAt: number };
+export type PointsSummary = {
+  balance: number; pending: number; given: number; received: number; completed: number; dropped: number;
+  freeMobileLeft: number; enrollments: TestEnrollment[]; history: PointsEntry[];
 };

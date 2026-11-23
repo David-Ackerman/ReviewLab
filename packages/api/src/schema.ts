@@ -1,7 +1,7 @@
 import type { Database } from './database.ts';
 
 export async function migrate(db: Database) {
-  await db.transaction(async () => {
+  await db.migration('core', async () => {
     await db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,

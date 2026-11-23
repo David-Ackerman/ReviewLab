@@ -132,7 +132,7 @@ const fileSize = (bytes: number) => bytes >= 1024 * 1024 ? sizeFormat.format(byt
  * Área de arquivos com arrastar e soltar e colar (Ctrl V). Os arquivos ficam num input real,
  * então o FormData do formulário continua igual ao de um input comum.
  */
-function FileDrop({ name, accept, max, title, hint, icon: Icon = Upload }: {
+export function FileDrop({ name, accept, max, title, hint, icon: Icon = Upload }: {
   name: string; accept: string; max: number; title: string; hint: string; icon?: typeof Upload;
 }) {
   const id = useId();

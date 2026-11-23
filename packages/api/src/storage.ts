@@ -40,7 +40,7 @@ export async function createStorage(db: Database, fail: Fail) {
   const bucketName = process.env.SUPABASE_BUCKET || 'reviewlab-private';
   const bucket = client.from(bucketName);
   const { get, all, run, transaction } = db;
-  await transaction(async () => {
+  await db.migration('storage', async () => {
     await db.exec(`
       CREATE TABLE IF NOT EXISTS staged_uploads (
         id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), project_id TEXT NOT NULL,
@@ -53,7 +53,7 @@ export async function createStorage(db: Database, fail: Fail) {
   });
 
   async function reserve(userId: string, projectId: string, purpose: string, { type, size, name }: Record<string, unknown>) {
-    if (typeof type !== 'string' || !types.includes(type) || (purpose === 'cover' && !type.startsWith('image/'))) fail(400, 'Formato de anexo inválido.');
+    if (typeof type !== 'string' || !types.includes(type) || ((purpose === 'cover' || purpose === 'checkin') && !type.startsWith('image/'))) fail(400, 'Formato de anexo inválido.');
     if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 1 || size > (type.startsWith('image/') ? maxImage : maxVideo)) {
       fail(413, 'O arquivo ultrapassa o limite de tamanho.');
     }

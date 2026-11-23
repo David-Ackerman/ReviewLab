@@ -3,14 +3,14 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowUpRight, Bell, Compass, Folder, KeyRound, LogOut, MessageCircle, RotateCcw, Search, UserRound } from 'lucide-react';
+import { ArrowUpRight, Award, Bell, Compass, Folder, KeyRound, LogOut, MessageCircle, RotateCcw, Search, UserRound } from 'lucide-react';
 import { platformLabels, type Session } from '@reviewlab/api/contracts';
 import { api, errorMessage } from '../../lib/client';
 import { ThemeToggle } from '../theme';
 import { Button, Initials, Logo, buttonVariants } from './button';
 import { cn } from '../../lib/utils';
 
-export type Destination = 'explore' | 'projects' | 'retests' | 'profile' | 'notifications';
+export type Destination = 'explore' | 'projects' | 'retests' | 'points' | 'profile' | 'notifications';
 export type ShellCounts = { projects?: number; retests?: number };
 
 const navItem = 'flex min-h-10 items-center gap-2.5 rounded-md px-2.5 text-sm font-medium text-soft no-underline hover:bg-muted hover:text-foreground aria-[current=page]:bg-primary-muted aria-[current=page]:font-semibold aria-[current=page]:text-primary-strong';
@@ -126,6 +126,9 @@ export function WorkspaceShell({ session, active, children, signInHref = '/entra
         <Link href="/?retestes" aria-current={current('retests')} className={navItem}><RotateCcw size={17} aria-hidden />Retestes
           {retests > 0 && <span className={cn(badge, 'bg-primary text-primary-foreground')}>{retests}</span>}
         </Link>
+        <Link href="/pontos" aria-current={current('points')} className={navItem}><Award size={17} aria-hidden />Pontos
+          <span className="ml-auto font-mono text-[11px] text-muted-foreground">{session?.points ?? 0}</span>
+        </Link>
         <Link href="/notificacoes" aria-current={current('notifications')} aria-label={notificationsLabel} className={navItem}><Bell size={17} aria-hidden />Notificações
           {unread > 0 && <span aria-hidden className={cn(badge, 'bg-border text-foreground')}>{unreadLabel}</span>}
         </Link>
@@ -177,9 +180,10 @@ export function WorkspaceShell({ session, active, children, signInHref = '/entra
     </div>
 
     {/* Navegação inferior (celular e tablet) */}
-    {user && <nav aria-label="Navegação principal" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t border-border bg-sidebar px-1.5 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:hidden">
+    {user && <nav aria-label="Navegação principal" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-border bg-sidebar px-1.5 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:hidden">
       <Link href="/" aria-current={current('explore')} className={tabItem}><Compass size={20} aria-hidden />Explorar</Link>
       <Link href="/?meus" aria-current={active === 'projects' || active === 'retests' ? 'page' : undefined} className={tabItem}><Folder size={20} aria-hidden />Projetos</Link>
+      <Link href="/pontos" aria-current={current('points')} className={tabItem}><Award size={20} aria-hidden />Pontos</Link>
       <Link href="/notificacoes" aria-current={current('notifications')} aria-label={notificationsLabel} className={tabItem}><Bell size={20} aria-hidden />{unread ? `Avisos · ${unreadLabel}` : 'Avisos'}</Link>
       <Link href="/perfil" aria-current={current('profile')} className={tabItem}><UserRound size={20} aria-hidden />Perfil</Link>
     </nav>}

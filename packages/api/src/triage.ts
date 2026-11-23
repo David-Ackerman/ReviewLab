@@ -142,7 +142,7 @@ async function askModel(report: Report, candidates: Candidate[], visual: Media |
 
 export async function createTriage(db: Database, storage: Storage) {
   const { get, all, run, transaction } = db;
-  await transaction(async () => {
+  await db.migration('triage', async () => {
     await db.exec(`
     CREATE TABLE IF NOT EXISTS ticket_triage (
       ticket_id TEXT PRIMARY KEY REFERENCES tickets(id),
@@ -156,9 +156,10 @@ export async function createTriage(db: Database, storage: Storage) {
   `);
     await db.addColumn('ticket_triage', 'consent_provider', 'TEXT');
     await db.protectTables('ticket_triage', 'triage_budget');
-    await run(`UPDATE ticket_triage SET state = 'fallback' WHERE state IN ('queued', 'running')
-      AND (consent_provider IS DISTINCT FROM ? OR ? = 0)`, provider, Number(aiEnabled));
   });
+  // Recuperação da fila, não esquema: roda a cada partida, fora do lock.
+  await run(`UPDATE ticket_triage SET state = 'fallback' WHERE state IN ('queued', 'running')
+    AND (consent_provider IS DISTINCT FROM ? OR ? = 0)`, provider, Number(aiEnabled));
 
   async function candidatesFor(projectId: string, ticketId: string) {
     return await all<Candidate>(`SELECT t.id, t.title, t.observed, q.consent_provider FROM tickets t

@@ -11,7 +11,8 @@ import { createAnnouncements } from './announcements.ts';
 import { createMailer } from './mailer.ts';
 import { createAccountTokens } from './account-tokens.ts';
 import { createStorage, mediaType, cleanFilename, uploadIdPattern } from './storage.ts';
-import { accountDestination, platformLabels, projectStatusLabels, ticketStatusLabels } from './contracts.ts';
+import { createTesting } from './testing.ts';
+import { accountDestination, isMobile, platformLabels, projectStatusLabels, ticketStatusLabels } from './contracts.ts';
 import { handleMcp, readProjectCursor, type ProjectCursor } from './mcp.ts';
 import type { AndroidTester, Attachment, McpToken, Notification, Platform, Project, Review, Ticket, TicketEvent, User } from './contracts.ts';
 
@@ -129,6 +130,7 @@ export async function createApi() {
   const mailer = createMailer(appOrigin);
   const accountTokens = createAccountTokens(db, mailer);
   const announcements = await createAnnouncements(db, mailer);
+  const testing = await createTesting(db, storage, fail);
   const app = new Hono<AppEnv>();
 
   async function drain(worker: { processNext: () => Promise<true | undefined> }, max: number) {
@@ -403,7 +405,7 @@ export async function createApi() {
     if (!cronSecret || !timingSafeEqual(Buffer.from(hash(c.req.header('authorization') || '')), Buffer.from(hash('Bearer ' + cronSecret)))) {
       fail(401, 'Acesso negado.');
     }
-    await Promise.all([drain(triage, 3), drain(announcements, 20), storage?.cleanup()]);
+    await Promise.all([drain(triage, 3), drain(announcements, 20), storage?.cleanup(), testing.settle()]);
     return json(c, { ok: true });
   });
 
@@ -426,7 +428,8 @@ export async function createApi() {
     const user = c.get('user');
     return json(c, { user: publicUser(user), whatsappGroup: user ? whatsappGroup : null,
       appOrigin, aiEnabled, emailAnnouncementsEnabled: announcements.enabled,
-      directUploads: Boolean(storage), unreadNotifications: user ? await unreadNotifications(user.id) : 0 });
+      directUploads: Boolean(storage), unreadNotifications: user ? await unreadNotifications(user.id) : 0,
+      points: user ? await testing.balance(user.id) : 0 });
   });
 
   app.get('/api/mcp-tokens', async c => {
@@ -553,11 +556,14 @@ export async function createApi() {
     if (!storage) fail(404, 'Upload direto indisponível.');
     const data = await readBody(c.req.raw, 'json');
     const { purpose, projectId = '' } = data;
-    if ((purpose !== 'cover' && purpose !== 'evidence') || typeof projectId !== 'string'
+    if ((purpose !== 'cover' && purpose !== 'evidence' && purpose !== 'checkin') || typeof projectId !== 'string'
       || (projectId ? !uploadIdPattern.test(projectId) : purpose !== 'cover')) fail(400, 'Destino de upload inválido.');
     if (projectId) {
       const project = await projectFor(projectId, user);
       if (purpose === 'cover') requireOwner(project, user);
+      else if (purpose === 'checkin') {
+        if ((await testing.activeEnrollment(project.id, user.id))?.status !== 'active') fail(403, 'Entre no teste deste app antes de enviar evidências.');
+      }
       else if (!project.requested_at || project.owner_id === user.id) fail(403, 'Projeto indisponível para review.');
     }
     return json(c, await storage.reserve(user.id, projectId, purpose, data), 201);
@@ -724,8 +730,13 @@ export async function createApi() {
     schedule(announcements, 8, c);
     const projects = await all<ProjectRecord>(`SELECT ${projectFields},
       (SELECT COUNT(*) FROM reviews r JOIN tickets t ON t.review_id = r.id
-        WHERE r.project_id = p.id AND r.user_id = ? AND t.retest_request_id IS NOT NULL) AS pending_retests
+        WHERE r.project_id = p.id AND r.user_id = ? AND t.retest_request_id IS NOT NULL) AS pending_retests,
+      (SELECT COUNT(*) FROM test_enrollments te WHERE te.project_id = p.id AND te.status <> 'dropped') AS testers,
+      COALESCE(given.total, 0) AS owner_given, COALESCE(received.total, 0) AS owner_received
       FROM projects p JOIN users u ON u.id = p.owner_id
+      LEFT JOIN (SELECT tester_id, COUNT(*) AS total FROM test_checkins WHERE state = 'approved' GROUP BY tester_id) given ON given.tester_id = p.owner_id
+      LEFT JOIN (SELECT tp.owner_id, COUNT(*) AS total FROM test_checkins tc JOIN test_enrollments tce ON tce.id = tc.enrollment_id
+        JOIN projects tp ON tp.id = tce.project_id WHERE tc.state = 'approved' GROUP BY tp.owner_id) received ON received.owner_id = p.owner_id
       WHERE p.requested_at IS NOT NULL OR p.owner_id = ?
       ORDER BY pending_retests DESC, COALESCE(p.requested_at, p.created_at) DESC`, user.id, user.id);
     return json(c, { projects: projects.map(publicProject) });
@@ -763,21 +774,32 @@ export async function createApi() {
       LEFT JOIN ticket_triage q ON q.ticket_id = t.id
       WHERE r.project_id = ? AND (? = ? OR r.user_id = ?) ORDER BY t.created_at DESC`,
       id, user.id, project.owner_id, user.id);
-    const events = `SELECT e.status, e.created_at, u.name AS actor FROM ticket_events e
-      JOIN users u ON u.id = e.actor_id WHERE e.ticket_id = ? ORDER BY e.id`;
-    const fileList = 'SELECT id, name, type FROM ticket_attachments WHERE ticket_id = ? ORDER BY position';
-    const tickets: Ticket[] = await Promise.all(rows.map(async row => ({
+    // Duas consultas para todos os tickets, em vez de duas por ticket.
+    const ids = rows.map(row => row.id);
+    const marks = ids.map(() => '?').join(', ');
+    const [eventRows, fileRows] = ids.length ? await Promise.all([
+      all<TicketEvent & { ticket_id: string }>(`SELECT e.ticket_id, e.status, e.created_at, u.name AS actor FROM ticket_events e
+        JOIN users u ON u.id = e.actor_id WHERE e.ticket_id IN (${marks}) ORDER BY e.id`, ...ids),
+      all<Attachment & { ticket_id: string }>(`SELECT ticket_id, id, name, type FROM ticket_attachments
+        WHERE ticket_id IN (${marks}) ORDER BY position`, ...ids),
+    ]) : [[], []];
+    const eventsBy = new Map<string, TicketEvent[]>();
+    for (const { ticket_id, ...event } of eventRows) eventsBy.set(ticket_id, [...eventsBy.get(ticket_id) ?? [], event]);
+    const filesBy = new Map<string, Attachment[]>();
+    for (const { ticket_id, ...file } of fileRows) filesBy.set(ticket_id, [...filesBy.get(ticket_id) ?? [], file]);
+    const tickets: Ticket[] = rows.map(row => ({
       ...row,
-      events: await all<TicketEvent>(events, row.id),
-      attachments: await all<Attachment>(fileList, row.id),
+      events: eventsBy.get(row.id) ?? [],
+      attachments: filesBy.get(row.id) ?? [],
       missing: row.missing ? JSON.parse(row.missing) as Ticket['missing'] : missingFields(row),
       suggestion: row.suggestion ? JSON.parse(row.suggestion) as Ticket['suggestion'] : null,
       duplicate_id: user.id === project.owner_id ? row.duplicate_id : undefined,
-    })));
+    }));
     const myReview = await get<{ feedback: string }>('SELECT feedback FROM reviews WHERE project_id = ? AND user_id = ?', id, user.id);
     const emailAnnouncement = project.owner_id === user.id && project.requested_at ? await announcements.summary(id) : null;
     if (emailAnnouncement?.queued) schedule(announcements, 8, c);
-    return json(c, { project, reviews, tickets, myReview: myReview ?? null, emailAnnouncement });
+    const testingDetail = await testing.projectTesting(user.id, project);
+    return json(c, { project, reviews, tickets, myReview: myReview ?? null, emailAnnouncement, testing: testingDetail });
   });
 
   app.get('/api/projects/:id/android-testers', async c => {
@@ -846,6 +868,7 @@ export async function createApi() {
     const { name, chosen, description, url, instructions, cover, removeCover, reviewGoal } = await projectInput(await readBody(c.req.raw, 'form'), user.id, project);
     let previousCover: string | null | undefined;
     await transaction(async () => {
+      if (project.requested_at && !isMobile(project.platforms) && isMobile(chosen)) await testing.chargePublish(user.id, id);
       await run('UPDATE projects SET name = ?, platform = ?, platforms = ?, description = ?, url = ?, instructions = ?, review_goal = ? WHERE id = ?',
         name, chosen[0], JSON.stringify(chosen), description, url, instructions, reviewGoal, id);
       if (cover.bytes || removeCover) {
@@ -871,6 +894,7 @@ export async function createApi() {
     await transaction(async () => {
       const published = await get<{ id: string; owner_id: string }>(`UPDATE projects SET requested_at = ?, status = 'review'
         WHERE id = ? AND requested_at IS NULL RETURNING id, owner_id`, now(), id);
+      if (published && isMobile(project.platforms)) await testing.chargePublish(user.id, id);
       if (published) await announcements.enqueue(published);
     });
     schedule(announcements, vercel ? 8 : 1, c);
@@ -940,6 +964,54 @@ export async function createApi() {
     });
     if (ticketId) schedule(triage, vercel ? 3 : 1, c);
     return json(c, { ticketId }, 201);
+  });
+
+  app.get('/api/points', async c => {
+    const user = c.get('user');
+    requireUser(user);
+    return json(c, await testing.summary(user.id));
+  });
+
+  app.post('/api/projects/:id/testing/join', async c => {
+    const user = c.get('user');
+    requireUser(user);
+    const project = await projectFor(c.req.param('id'), user);
+    await readBody(c.req.raw, 'json');
+    await testing.enroll(user.id, Boolean(user.email_verified_at), project);
+    return json(c, { ok: true }, 201);
+  });
+
+  app.post('/api/projects/:id/testing/checkins', async c => {
+    const user = c.get('user');
+    requireUser(user);
+    const project = await projectFor(c.req.param('id'), user);
+    const form = await readBody(c.req.raw, 'form');
+    const note = field(form, 'note', 'observação', 500);
+    const evidence = storage && form.has('checkin_id')
+      ? await storage.verify(form.get('checkin_id'), user.id, project.id, 'checkin')
+      : await image(form, 'checkin');
+    return json(c, await testing.checkin(user.id, project.id, evidence, note), 201);
+  });
+
+  app.post('/api/checkins/:id/review', async c => {
+    const user = c.get('user');
+    requireUser(user);
+    const id = c.req.param('id');
+    if (!uploadIdPattern.test(id)) fail(404, 'Evidência não encontrada.');
+    const data = await readBody(c.req.raw, 'json');
+    if (data.decision !== 'approve' && data.decision !== 'reject') fail(400, 'Decisão inválida.');
+    await testing.review(user.id, id, data.decision === 'approve', field(data, 'reason', 'motivo', 300));
+    return json(c, { ok: true });
+  });
+
+  app.get('/api/checkins/:id/evidence', async c => {
+    const user = c.get('user');
+    requireUser(user);
+    const id = c.req.param('id');
+    if (!uploadIdPattern.test(id)) fail(404, 'Evidência não encontrada.');
+    const item = await testing.evidence(user.id, id);
+    if (item.path) return redirectMedia(c, item.path);
+    return sendImage({ bytes: item.bytes, type: item.type });
   });
 
   app.get('/api/tickets/:id/evidence', async c => {

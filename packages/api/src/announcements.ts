@@ -8,7 +8,7 @@ const dailyLimit = 100;
 export async function createAnnouncements(db: Database, mailer: Mailer) {
   const { get, all, run, transaction } = db;
   const enabled = Boolean(mailer);
-  await transaction(async () => {
+  await db.migration('announcements', async () => {
     await db.exec(`
     CREATE TABLE IF NOT EXISTS announcement_emails (
       project_id TEXT NOT NULL REFERENCES projects(id),

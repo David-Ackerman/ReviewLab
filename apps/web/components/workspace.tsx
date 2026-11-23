@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { CircleAlert, FolderOpen, Plus, RotateCcw, Smartphone, UserRound } from 'lucide-react';
-import { platformLabels, projectStatusLabels, type Platform, type Project, type ProjectDetail, type Session } from '@reviewlab/api/contracts';
+import { isMobile, platformLabels, projectStatusLabels, testingRules, type Platform, type Project, type ProjectDetail, type Session } from '@reviewlab/api/contracts';
 import { api, errorMessage, projectApi, projectPath, timeAgo } from '../lib/client';
 import { projectOwnerLabel } from '../lib/locale';
 import { cn } from '../lib/utils';
@@ -28,8 +28,10 @@ const headings: Record<Exclude<View, 'project'>, { title: string; description: s
   retests: { title: 'Retestes', description: 'Bugs que você relatou e que o dono marcou como corrigidos. Confirme a correção ou reabra o ticket.' },
 };
 
-type Sort = 'recent' | 'fewest' | 'goal';
-const sortLabels: Record<Sort, string> = { recent: 'Mais recentes', fewest: 'Menos reviews', goal: 'Mais perto da meta' };
+type Sort = 'reciprocity' | 'recent' | 'fewest' | 'goal';
+const sortLabels: Record<Sort, string> = { reciprocity: 'Quem mais testa', recent: 'Mais recentes', fewest: 'Menos reviews', goal: 'Mais perto da meta' };
+// Fila de reciprocidade: donos que deram mais dias de teste do que receberam aparecem primeiro. Contas novas começam em 1.
+const reciprocity = (project: Project) => ((project.owner_given ?? 0) + 1) / ((project.owner_received ?? 0) + 1);
 
 const emptyState = 'grid min-h-56 place-items-center content-center gap-3 rounded-lg border border-dashed border-input bg-card p-6 text-center';
 const emptyIcon = 'grid size-11 place-items-center rounded-lg bg-muted text-muted-foreground';
@@ -73,6 +75,7 @@ function ProjectCard({ project, own, retests }: { project: Project; own: boolean
         <span>{project.review_count} / {project.review_goal} reviews</span>
       </div>
       <ProgressBar value={project.review_count} max={project.review_goal} />
+      {isMobile(project.platforms) && project.requested_at && <span className="font-mono text-[11px] text-muted-foreground">{project.testers ?? 0} / {testingRules.testersNeeded} testadores no teste de {testingRules.days} dias</span>}
       {retests && <span className="mt-1 text-xs font-semibold text-primary-strong">{project.pending_retests} {project.pending_retests === 1 ? 'reteste pedido' : 'retestes pedidos'} · Retestar →</span>}
     </div>
   </Link>;
@@ -113,7 +116,7 @@ function Catalog({ projects, view, session, query, onClearQuery }: {
 }) {
   const [platform, setPlatform] = useState('');
   const [status, setStatus] = useState('');
-  const [sort, setSort] = useState<Sort>(view === 'explore' ? 'fewest' : 'recent');
+  const [sort, setSort] = useState<Sort>(view === 'explore' ? 'reciprocity' : 'recent');
   const userId = session.user?.id;
   const isOwn = (project: Project) => project.owner_id === userId;
   const scope = projects.filter(project => view === 'mine' ? isOwn(project)
@@ -123,7 +126,8 @@ function Catalog({ projects, view, session, query, onClearQuery }: {
   const time = (project: Project) => new Date(project.requested_at ?? project.created_at).getTime();
   const visible = scope.filter(project => (!platform || project.platforms.includes(platform as Platform)) && (!status || status === project.status)
     && (!normalized || [project.name, project.description, project.owner].some(value => value.toLocaleLowerCase('pt-BR').includes(normalized))))
-    .sort((a, b) => sort === 'fewest' ? a.review_count - b.review_count || time(b) - time(a)
+    .sort((a, b) => sort === 'reciprocity' ? reciprocity(b) - reciprocity(a) || a.review_count - b.review_count || time(b) - time(a)
+      : sort === 'fewest' ? a.review_count - b.review_count || time(b) - time(a)
       : sort === 'goal' ? (b.review_count / b.review_goal) - (a.review_count / a.review_goal) || time(b) - time(a)
       : time(b) - time(a));
   const filtered = Boolean(normalized || platform || status);

@@ -4,10 +4,11 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ArrowUpRight, Bell, MailCheck } from 'lucide-react';
-import type { Notification, Session, User } from '@reviewlab/api/contracts';
+import type { Notification, PointsSummary, Session, User } from '@reviewlab/api/contracts';
 import { api, errorMessage, formatDate, projectPath } from '../lib/client';
 import { CheckField, PlatformChoices, SubmitForm } from './forms';
 import { McpSettings } from './mcp-settings';
+import { PointsOverview } from './testing';
 import { Button, buttonVariants } from './ui/button';
 import { Input } from './ui/input';
 import { WorkspaceShell } from './ui/workspace-shell';
@@ -17,12 +18,12 @@ const panel = 'min-w-0 surface p-5 sm:p-6';
 const field = 'grid gap-1.5 text-[13px] font-semibold';
 
 function MemberPage({ active, children }: {
-  active: 'profile' | 'notifications'; children: (session: SignedIn, setSession: (session: Session) => void) => ReactNode;
+  active: 'profile' | 'notifications' | 'points'; children: (session: SignedIn, setSession: (session: Session) => void) => ReactNode;
 }) {
   const router = useRouter();
   const [session, setSession] = useState<Session | null>(null);
   const [error, setError] = useState('');
-  const next = active === 'profile' ? '/perfil' : '/notificacoes';
+  const next = active === 'profile' ? '/perfil' : active === 'points' ? '/pontos' : '/notificacoes';
   const signInHref = '/entrar?next=' + encodeURIComponent(next);
 
   useEffect(() => {
@@ -185,6 +186,24 @@ function NotificationList({ session, onUpdate }: { session: SignedIn; onUpdate: 
         <p className="text-sm font-medium">Nenhuma notificação por enquanto.</p>
       </div>}
   </div>;
+}
+
+function PointsLoader() {
+  const [summary, setSummary] = useState<PointsSummary>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    api<PointsSummary>('/api/points', undefined, controller.signal).then(setSummary).catch(error => {
+      if (!controller.signal.aborted) setError(errorMessage(error));
+    });
+    return () => controller.abort();
+  }, []);
+  if (error) return <p className={panel + ' text-sm text-destructive'} role="alert">{error}</p>;
+  return summary ? <PointsOverview summary={summary} /> : <p className="text-sm text-muted-foreground" role="status">Carregando pontos…</p>;
+}
+
+export function PointsPage() {
+  return <MemberPage active="points">{() => <PointsLoader />}</MemberPage>;
 }
 
 export function NotificationsPage() {

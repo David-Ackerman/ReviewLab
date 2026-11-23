@@ -42,7 +42,7 @@ export function timeAgo(value: string) {
 
 export const shortId = (id: string) => '#' + id.slice(0, 8).toUpperCase();
 
-export async function stageUploads(data: FormData, field: 'cover' | 'evidence', projectId: string) {
+export async function stageUploads(data: FormData, field: 'cover' | 'evidence' | 'checkin', projectId: string) {
   const files = data.getAll(field).filter((file): file is File => file instanceof File && file.size > 0);
   if (files.length > 4 || files.reduce((size, file) => size + file.size, 0) > 25 * 1024 * 1024) {
     throw new Error('Selecione até 4 arquivos e 25 MB no total.');

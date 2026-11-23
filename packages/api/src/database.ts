@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
@@ -15,7 +16,8 @@ export async function openDatabase(dataDir: string) {
   if (url) {
     const { default: postgres } = await import('postgres');
     const sql = postgres(url, {
-      max: 1,
+      // Várias requisições simultâneas na mesma instância (Fluid Compute) não ficam em fila por uma única conexão.
+      max: Math.max(1, Number(process.env.DATABASE_POOL_MAX) || 5),
       prepare: false,
       ssl: process.env.DATABASE_SSL === 'disable' ? false : 'require',
       connect_timeout: 10,
@@ -84,7 +86,25 @@ export async function openDatabase(dataDir: string) {
   async function protectTables(...tables: string[]) {
     if (url) await exec(tables.map(table => 'ALTER TABLE ' + table + ' ENABLE ROW LEVEL SECURITY').join(';'));
   }
-  return { postgres: Boolean(url), all, get, run, exec, transaction, addColumn, protectTables };
+  // Cada instância fria fazia todo o DDL sob o lock global, travando tabelas e enfileirando as outras instâncias.
+  // Agora a versão (hash do código da migração) fica gravada e a partida custa um único SELECT.
+  let applied: Promise<Map<string, string>> | undefined;
+  async function migration(name: string, work: () => Promise<void>) {
+    const version = createHash('sha256').update((url ? 'pg:' : 'sqlite:') + work.toString()).digest('hex').slice(0, 32);
+    applied ??= all<{ name: string; version: string }>('SELECT name, version FROM schema_versions')
+      .then(rows => new Map(rows.map(row => [row.name, row.version])), () => new Map<string, string>());
+    if ((await applied).get(name) === version) return;
+    await transaction(async () => {
+      await exec('CREATE TABLE IF NOT EXISTS schema_versions (name TEXT PRIMARY KEY, version TEXT NOT NULL)');
+      await protectTables('schema_versions');
+      if ((await get<{ version: string }>('SELECT version FROM schema_versions WHERE name = ?', name))?.version === version) return;
+      await work();
+      await run(`INSERT INTO schema_versions (name, version) VALUES (?, ?)
+        ON CONFLICT(name) DO UPDATE SET version = excluded.version`, name, version);
+    });
+    (await applied).set(name, version);
+  }
+  return { postgres: Boolean(url), all, get, run, exec, transaction, addColumn, protectTables, migration };
 }
 
 export type Database = Awaited<ReturnType<typeof openDatabase>>;
